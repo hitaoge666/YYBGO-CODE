@@ -1,31 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-活力伊利牧场（小程序 wx06af0ef532292cd3）—— 青龙面板脚本 · YYB 多账号版
+文件名：yili_ranch_yyb.py
+活力伊利牧场（小程序 wx06af0ef532292cd3）—— 青龙面板每日任务脚本
 
 动作：摇一摇 -> 签到 -> 喂食 -> 假分享x3 -> 积分>=50兑换抽奖 -> 抽奖 -> 查奖品
 
-【YYB 配置（主模式）】
-  青龙环境变量 YYB_SERVER，每行一个账号：
-      http://yyb-go:8000@<账号ref1>
-      http://yyb-go:8000@<账号ref2>
-  若 YYB 开启了协议令牌，再配置（注意 YYB 官方适配模块用的是 YYB_API_KEY）：
-      YYB_API_KEY=你的协议令牌
-
-【凭据获取：YYB code -> 活动 access-token】
-  脚本用 YYB 的 /wxapp/getCode 拿到 wx.login code（一次性），
-  再调用伊利的“code 换登录态”接口拿到 access-token，最后跑活动任务。
-
-  ★ 关键：code 换 access-token 的接口需要从小程序“重新登录”时抓包获得。
-    抓包里现有的 access-token 是缓存登录态，看不到换取过程。
-    拿到接口后，把它的 URL / 方法 / 请求体模板填到下面 LOGIN_EXCHANGE 配置里。
-
-  如果暂时没抓到登录接口，可以先用手动模式：直接配置 access-token（见下方）。
-
-【手动模式（回退）】
-  环境变量 YILI_ACCESS_TOKENS，多个用 # 或换行分隔：
+【凭据模式一：静态 access-token（主模式，稳定可靠）】
+  青龙环境变量 YILI_ACCESS_TOKENS，多个账号用 # 或换行分隔：
       token1#token2#token3
-  抓包位置：msmarket.msx.digitalyili.com 任意请求的请求头 access-token。
+  获取方法：抓包小程序，取 msmarket.msx.digitalyili.com 任意请求头里的
+            access-token（108 位）。每个微信号抓一次，有效期很长。
+
+【凭据模式二：YYB code 自动换取（实验性）】
+  青龙环境变量 YYB_SERVER，每行一个账号：
+      http://yyb-go:8000@<账号ref>
+  开启协议令牌时再配 YYB_API_KEY。
+  脚本调 /wxapp/getCode 拿一次性 code，再尝试 LOGIN_EXCHANGE 里的接口换 token。
+  ★ 说明：伊利把 code 换登录态的过程放在小程序内部（加密通道），
+    目前公开抓包拿不到该接口；此模式默认跳过，需你补到接口后填入 LOGIN_EXCHANGE。
+
+  两种模式可同时配置，脚本都会执行。
 
 依赖：requests
 """
@@ -75,11 +70,21 @@ def log(msg):
     print("[%s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
 
 
+def _mask_enabled():
+    """日志脱敏开关：青龙面板默认脱敏（日志可能被别人看到），本地运行默认显示完整信息。
+    青龙里想看完整值可设 YILI_NO_MASK=1；本地想脱敏可设 YILI_MASK=1。"""
+    if os.getenv("YILI_NO_MASK", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if os.getenv("YILI_MASK", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    return bool(os.getenv("QL_DIR"))   # 青龙面板会自动注入 QL_DIR
+
+
 def mask(value, keep=3):
-    """脱敏：日志/通知里只保留前 keep 个字符，其余用 * 代替。"""
+    """脱敏：仅在青龙环境（或显式开启）时隐藏，本地原样显示便于调试。"""
     s = str(value if value is not None else "")
-    if len(s) <= keep:
-        return "*" * len(s)
+    if not _mask_enabled() or len(s) <= keep:
+        return s
     return s[:keep] + "*" * min(len(s) - keep, 6)
 
 
@@ -291,14 +296,14 @@ def main():
         log("YYB 账号 %d/%d  %s@%s" % (idx, len(accounts), endpoint, mask(ref)))
         try:
             code = yyb_get_code(endpoint, ref)
-            log("  取 code 成功（长度 %d，内容已脱敏）" % len(code))
+            log("  取 code 成功: %s" % mask(code, 40))
             at = exchange_code_for_token(code)
             if not at:
                 log("  ★ 未取到 access-token：请补抓 code 换登录态接口，填入 LOGIN_EXCHANGE")
                 summary.append("YYB账号%s: 未取到access-token（需补抓登录接口）" % mask(ref))
                 continue
             info = oauth(at)
-            log("  登录成功 (openid=%s，昵称已脱敏)" % mask(info.get("openid", "")))
+            log("  登录成功: %s (openid=%s)" % (mask(info.get("nickname")), mask(info.get("openid", ""), 12)))
             client = RanchClient(info["openid"], info["token"])
             results, exchanged = client.run()
             ok = sum(1 for _, d in results if d.get("errcode") == 1)
